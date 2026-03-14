@@ -1,0 +1,690 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="UTF-8">
+<title>MATH INVADERS</title>
+<style>
+* { margin: 0; padding: 0; box-sizing: border-box; }
+body {
+  background: #000;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 100vh;
+  overflow: hidden;
+  font-family: 'Courier New', monospace;
+}
+canvas {
+  display: block;
+  border: 2px solid #0ff;
+  box-shadow: 0 0 15px #0ff, 0 0 30px #0ff3, 0 0 60px #0ff1;
+  image-rendering: pixelated;
+}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script>
+'use strict';
+const canvas = document.getElementById('canvas');
+const ctx    = canvas.getContext('2d');
+canvas.width  = 800;
+canvas.height = 620;
+
+// ─── AUDIO ───────────────────────────────────────────────────────────────────
+let audioCtx = null;
+function getAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  return audioCtx;
+}
+function beep(freq, type, duration, vol, freqEnd) {
+  try {
+    const ac = getAudio();
+    const o  = ac.createOscillator();
+    const g  = ac.createGain();
+    o.connect(g); g.connect(ac.destination);
+    o.type = type || 'square';
+    o.frequency.setValueAtTime(freq, ac.currentTime);
+    if (freqEnd) o.frequency.exponentialRampToValueAtTime(freqEnd, ac.currentTime + duration);
+    g.gain.setValueAtTime(vol || 0.25, ac.currentTime);
+    g.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + duration);
+    o.start(); o.stop(ac.currentTime + duration);
+  } catch(e) {}
+}
+function playShoot()    { beep(880,'square',0.08,0.2,220); }
+function playExplode()  { beep(180,'sawtooth',0.3,0.35,40); }
+function playLoseLife() {
+  beep(400,'sawtooth',0.6,0.4,80);
+  setTimeout(()=>beep(200,'sawtooth',0.3,0.3,80),200);
+}
+function playLevelUp() {
+  [523,659,784,1047].forEach((f,i)=>setTimeout(()=>beep(f,'square',0.18,0.25),i*120));
+}
+function playVictory() {
+  [523,659,784,1047,1319].forEach((f,i)=>setTimeout(()=>beep(f,'square',0.22,0.3),i*140));
+}
+
+// ─── MATH PROBLEMS ───────────────────────────────────────────────────────────
+function shuffle(arr) {
+  for (let i=arr.length-1;i>0;i--) {
+    const j=Math.floor(Math.random()*(i+1));
+    [arr[i],arr[j]]=[arr[j],arr[i]];
+  }
+  return arr;
+}
+function wrongPool(correct, min, max, count) {
+  const pool = [];
+  for (let i=min; i<=max; i++) if (i!==correct) pool.push(i);
+  return shuffle(pool).slice(0, count);
+}
+
+const LEVELS = {
+  1: {
+    speed: 0.55, stepDown: 18, moveEvery: 28,
+    label: 'Equazioni di 1° grado',
+    color: '#0ff',
+    problems: [
+      {q:'2x + 3 = 7',       a:2},
+      {q:'3x − 1 = 8',       a:3},
+      {q:'x/2 + 1 = 4',      a:6},
+      {q:'5x = 20',          a:4},
+      {q:'x − 7 = −3',       a:4},
+      {q:'4x + 2 = 14',      a:3},
+      {q:'2x − 6 = 0',       a:3},
+      {q:'x/3 = 5',          a:15, min:10, max:20},
+      {q:'7x + 7 = 35',      a:4},
+      {q:'x/4 − 1 = 1',      a:8},
+    ]
+  },
+  2: {
+    speed: 0.9, stepDown: 22, moveEvery: 22,
+    label: 'Equazioni di 2° grado',
+    color: '#f0f',
+    problems: [
+      {q:'x²−5x+6=0, x>3',    a:3, min:-2, max:9},
+      {q:'x²−4=0, x>0',       a:2, min:-4, max:8},
+      {q:'x²+2x−3=0, x>0',    a:1, min:-5, max:7},
+      {q:'x²−7x+12=0, x<4',   a:3, min:-2, max:9},
+      {q:'x²−9=0, x>0',       a:3, min:-4, max:8},
+      {q:'x²−6x+9=0',         a:3, min:-2, max:9},
+      {q:'2x²−8=0, x>0',      a:2, min:-4, max:8},
+      {q:'x²−2x−3=0, x>0',    a:3, min:-3, max:8},
+      {q:'x²+x−6=0, x>0',     a:2, min:-4, max:7},
+      {q:'x²−25=0, x>0',      a:5, min:-2, max:10},
+    ]
+  },
+  3: {
+    speed: 1.3, stepDown: 25, moveEvery: 16,
+    label: 'Disequazioni',
+    color: '#ff0',
+    problems: [
+      {q:'2x+1>5  → min intero x',   a:3,  min:-2, max:8},
+      {q:'3x−2<7  → max intero x',   a:2,  min:-3, max:7},
+      {q:'x/2+3>5 → min intero x',   a:5,  min:0,  max:10},
+      {q:'4−x>1   → max intero x',   a:2,  min:-3, max:7},
+      {q:'2x−4≥0  → min intero x',   a:2,  min:-3, max:7},
+      {q:'5x+1≤16 → max intero x',   a:3,  min:-2, max:8},
+      {q:'3x−9>0  → min intero x',   a:4,  min:-2, max:9},
+      {q:'x/3+1<4 → max intero x',   a:8,  min:3,  max:14},
+      {q:'2−3x≥−4 → max intero x',   a:2,  min:-3, max:7},
+      {q:'4x+3<19 → max intero x',   a:3,  min:-2, max:8},
+    ]
+  },
+  4: {
+    speed: 1.8, stepDown: 28, moveEvery: 10,
+    label: 'Sistemi lineari',
+    color: '#f80',
+    problems: [
+      {q:'x+y=5, x−y=1  → x=?',      a:3, min:-3, max:8},
+      {q:'2x+y=7, x+y=4  → x=?',     a:3, min:-3, max:8},
+      {q:'x+2y=8, x−y=2  → x=?',     a:4, min:-2, max:9},
+      {q:'3x+y=9, x+y=5  → x=?',     a:2, min:-3, max:7},
+      {q:'x+y=6, 2x−y=0  → y=?',     a:4, min:-2, max:9},
+      {q:'x−y=1, x+2y=7  → x=?',     a:3, min:-3, max:8},
+      {q:'2x−y=3, x+y=6  → x=?',     a:3, min:-3, max:8},
+      {q:'x+3y=10, x−y=2 → y=?',     a:2, min:-3, max:7},
+      {q:'4x+y=11, x+y=5 → x=?',     a:2, min:-3, max:7},
+      {q:'x+y=8, x−2y=2  → x=?',     a:6, min:0,  max:11},
+    ]
+  }
+};
+
+// ─── GAME STATE ───────────────────────────────────────────────────────────────
+let state       = 'menu';   // menu | playing | levelComplete | gameOver | victory
+let score       = 0;
+let lives       = 3;
+let level       = 1;
+let highScore   = 0;
+let frameCount  = 0;
+let currentProb = null;
+
+// Player
+const ship = { x:400, y:560, w:50, h:28, speed:5 };
+
+// Bullets
+let bullets      = [];
+let bulletTimer  = 0;
+
+// Aliens (4 cols × 3 rows = 12)
+const COLS = 4, ROWS = 3, NALIENS = 12;
+let aliens       = [];
+let alienDir     = 1;
+let alienMoveT   = 0;
+let correctIdx   = -1;
+let regenPending = false;
+let regenTimer   = 0;
+
+// Particles
+let particles = [];
+
+// Input
+const keys = {};
+document.addEventListener('keydown', e => {
+  // Prevent page scroll on Space/Arrows
+  if (['Space','ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(e.code)) e.preventDefault();
+  keys[e.code] = true;
+  if (e.code === 'Space') {
+    getAudio(); // unlock audio on first interaction
+    if (state === 'menu')          { startGame(); }
+    else if (state === 'levelComplete') { goNextLevel(); }
+    else if (state === 'gameOver')  { state = 'menu'; }
+    else if (state === 'victory')   { state = 'menu'; }
+  }
+});
+document.addEventListener('keyup', e => { keys[e.code] = false; });
+
+// ─── SETUP ────────────────────────────────────────────────────────────────────
+function startGame() {
+  score = 0; lives = 3; level = 1;
+  ship.x = 400;
+  bullets = []; particles = [];
+  regenPending = false;
+  buildAliens();
+  state = 'playing';
+}
+
+function goNextLevel() {
+  if (level >= 4) { state = 'victory'; playVictory(); return; }
+  level++;
+  ship.x = 400;
+  bullets = []; particles = [];
+  regenPending = false;
+  buildAliens();
+  state = 'playing';
+}
+
+function buildAliens() {
+  const lv    = LEVELS[level];
+  const probs = lv.problems;
+  currentProb = probs[Math.floor(Math.random() * probs.length)];
+  const min = currentProb.min ?? -5;
+  const max = currentProb.max ?? 11;
+  const wrong = wrongPool(currentProb.a, min, max, NALIENS - 1);
+
+  correctIdx = Math.floor(Math.random() * NALIENS);
+
+  const spacingX = 160;
+  const spacingY = 72;
+  const startX   = (canvas.width - (COLS-1)*spacingX) / 2;
+  const startY   = 100;
+
+  let wi = 0;
+  aliens = [];
+  for (let r=0; r<ROWS; r++) {
+    for (let c=0; c<COLS; c++) {
+      const idx     = r*COLS + c;
+      const correct = idx === correctIdx;
+      const val     = correct ? currentProb.a : wrong[wi++];
+      aliens.push({
+        x: startX + c*spacingX,
+        y: startY + r*spacingY,
+        w: 68, h: 44,
+        val, correct,
+        alive: true,
+        frame: 0,
+        flashTimer: 0,
+      });
+    }
+  }
+  alienDir = 1;
+  alienMoveT = 0;
+}
+
+// ─── SPAWN PARTICLES ─────────────────────────────────────────────────────────
+function spawnExplosion(x, y, col, n) {
+  for (let i=0; i<(n||14); i++) {
+    const ang = Math.random() * Math.PI * 2;
+    const spd = 1.5 + Math.random() * 4;
+    particles.push({
+      x, y,
+      vx: Math.cos(ang)*spd, vy: Math.sin(ang)*spd,
+      life: 1, decay: 0.03 + Math.random()*0.04,
+      r: 2+Math.random()*3,
+      col
+    });
+  }
+}
+
+// ─── UPDATE ───────────────────────────────────────────────────────────────────
+function update() {
+  if (state !== 'playing') return;
+  frameCount++;
+
+  // Regen after shooting correct alien
+  if (regenPending) {
+    regenTimer--;
+    if (regenTimer <= 0) { buildAliens(); regenPending = false; }
+    // still move ship/bullets during regen wait
+  }
+
+  // Ship movement
+  if (keys['ArrowLeft']  && ship.x - ship.w/2 > 5)                 ship.x -= ship.speed;
+  if (keys['ArrowRight'] && ship.x + ship.w/2 < canvas.width - 5)  ship.x += ship.speed;
+
+  // Shoot
+  if (keys['Space'] && bulletTimer <= 0 && !regenPending) {
+    bullets.push({ x: ship.x, y: ship.y - ship.h/2, vy: -12 });
+    playShoot();
+    bulletTimer = 12;
+  }
+  if (bulletTimer > 0) bulletTimer--;
+
+  // Move bullets
+  for (let i=bullets.length-1; i>=0; i--) {
+    bullets[i].y += bullets[i].vy;
+    if (bullets[i].y < -10) bullets.splice(i,1);
+  }
+
+  // Move aliens
+  const lv = LEVELS[level];
+  const alive = aliens.filter(a => a.alive);
+  const moveEvery = Math.max(4, lv.moveEvery - Math.floor((NALIENS - alive.length) * 1.2));
+  alienMoveT++;
+  if (alienMoveT >= moveEvery) {
+    alienMoveT = 0;
+    // Check wall bounce
+    let hitWall = false;
+    for (const a of alive) {
+      if (alienDir===1 && a.x + a.w/2 + lv.speed*moveEvery >= canvas.width-15) { hitWall=true; break; }
+      if (alienDir===-1 && a.x - a.w/2 - lv.speed*moveEvery <= 15)            { hitWall=true; break; }
+    }
+    if (hitWall) {
+      alienDir *= -1;
+      for (const a of alive) a.y += lv.stepDown;
+    } else {
+      for (const a of alive) a.x += alienDir * lv.speed * moveEvery;
+    }
+    // Animate frame
+    for (const a of alive) a.frame ^= 1;
+  }
+
+  // Check wrong aliens reaching bottom
+  for (const a of aliens) {
+    if (!a.alive || a.correct) continue;
+    if (a.y + a.h/2 >= canvas.height - 55) {
+      a.alive = false;
+      spawnExplosion(a.x, a.y, '#f44', 18);
+      playLoseLife();
+      loseLife();
+      if (state !== 'playing') return;
+    }
+  }
+
+  // Bullet ↔ alien collision
+  outer:
+  for (let bi=bullets.length-1; bi>=0; bi--) {
+    const b = bullets[bi];
+    for (let ai=0; ai<aliens.length; ai++) {
+      const a = aliens[ai];
+      if (!a.alive) continue;
+      if (b.x > a.x-a.w/2 && b.x < a.x+a.w/2 &&
+          b.y > a.y-a.h/2 && b.y < a.y+a.h/2) {
+        bullets.splice(bi,1);
+        if (a.correct) {
+          // Shot the right answer!
+          a.alive = false;
+          spawnExplosion(a.x, a.y, '#f44', 20);
+          playLoseLife();
+          loseLife();
+          if (state !== 'playing') return;
+          // Regenerate wave
+          regenPending = true;
+          regenTimer   = 90;
+          bullets = [];
+        } else {
+          a.alive = false;
+          score += 10 * level;
+          spawnExplosion(a.x, a.y, LEVELS[level].color, 14);
+          playExplode();
+        }
+        break outer;
+      }
+    }
+  }
+
+  // Win condition: all wrong aliens dead
+  if (!regenPending) {
+    const wrongAlive = aliens.filter(a => !a.correct && a.alive);
+    if (wrongAlive.length === 0) {
+      score += 150 * level;
+      playLevelUp();
+      state = 'levelComplete';
+    }
+  }
+
+  // Update particles
+  for (let i=particles.length-1; i>=0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.08;
+    p.life -= p.decay;
+    if (p.life <= 0) particles.splice(i,1);
+  }
+
+  // Flash timer on aliens
+  for (const a of aliens) if (a.flashTimer > 0) a.flashTimer--;
+}
+
+function loseLife() {
+  lives--;
+  if (lives <= 0) {
+    if (score > highScore) highScore = score;
+    state = 'gameOver';
+  }
+}
+
+// ─── DRAW HELPERS ─────────────────────────────────────────────────────────────
+function glow(col, size) { ctx.shadowColor = col; ctx.shadowBlur = size; }
+function noGlow()        { ctx.shadowBlur = 0; }
+
+// Pixel-art alien (two-frame animation)
+function drawAlien(a) {
+  const x=a.x, y=a.y, f=a.frame;
+  const col  = a.correct ? '#0f0' : LEVELS[level].color;
+  const dark = a.correct ? '#060' : (level===1?'#066':level===2?'#606':level===3?'#660':'#640');
+
+  glow(col, 10);
+  ctx.fillStyle = col;
+  // Body
+  ctx.fillRect(x-22,y-14, 44,26);
+  // Head dome
+  ctx.fillRect(x-14,y-22, 28,10);
+  // Side antennae
+  ctx.fillRect(x-28,y-8,  8, 6);
+  ctx.fillRect(x+20, y-8, 8, 6);
+  // Eyes
+  ctx.fillStyle = dark;
+  ctx.fillRect(x-14,y-10, 10,10);
+  ctx.fillRect(x+4,  y-10, 10,10);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x-11,y-8,  5, 5);
+  ctx.fillRect(x+7,  y-8,  5, 5);
+  // Legs animated
+  ctx.fillStyle = col;
+  if (f===0) {
+    ctx.fillRect(x-20,y+12, 8,8);
+    ctx.fillRect(x-4, y+12, 8,8);
+    ctx.fillRect(x+12,y+12, 8,8);
+  } else {
+    ctx.fillRect(x-18,y+16, 8,8);
+    ctx.fillRect(x-4, y+16, 8,8);
+    ctx.fillRect(x+10,y+16, 8,8);
+  }
+
+  // Value label
+  noGlow();
+  ctx.font = 'bold 15px Courier New';
+  ctx.textAlign = 'center';
+  ctx.fillStyle = '#fff';
+  const label = String(a.val);
+  // background pill
+  const tw = ctx.measureText(label).width + 8;
+  ctx.fillStyle = a.correct ? 'rgba(0,120,0,0.85)' : 'rgba(80,0,80,0.85)';
+  ctx.fillRect(x-tw/2, y-38, tw, 17);
+  ctx.fillStyle = a.correct ? '#0ff' : '#ff0';
+  ctx.fillText(label, x, y-25);
+}
+
+function drawShip() {
+  const x=ship.x, y=ship.y;
+  glow('#0ff',14);
+  ctx.fillStyle = '#0cf';
+  ctx.fillRect(x-22,y-6,  44,22);   // hull
+  ctx.fillRect(x-8, y-20, 16,16);   // cabin
+  ctx.fillRect(x-32,y+4,  14,10);   // left wing
+  ctx.fillRect(x+18,y+4,  14,10);   // right wing
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(x-3, y-27, 6,  10);  // cannon
+  // Engine glow
+  noGlow();
+  glow('#ff0',8);
+  ctx.fillStyle = '#ff0';
+  ctx.fillRect(x-18,y+14,10,5);
+  ctx.fillRect(x+8, y+14,10,5);
+  // Thruster particles (random flicker)
+  if (Math.random()>0.4) {
+    ctx.fillStyle = '#f80';
+    ctx.fillRect(x-16+Math.random()*6, y+19, 4, 4+Math.random()*6);
+    ctx.fillRect(x+10+Math.random()*6, y+19, 4, 4+Math.random()*6);
+  }
+  noGlow();
+}
+
+function drawBullet(b) {
+  glow('#ff0',10);
+  ctx.fillStyle = '#ff0';
+  ctx.fillRect(b.x-2,b.y-10,4,16);
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(b.x-1,b.y-12,2,6);
+  noGlow();
+}
+
+// Twinkling stars
+const STARS = Array.from({length:80},()=>({
+  x: Math.random()*800, y: Math.random()*620,
+  s: Math.random()>0.7?2:1, phase:Math.random()*Math.PI*2
+}));
+function drawStars() {
+  STARS.forEach(s=>{
+    const bright = 0.4 + 0.6*Math.abs(Math.sin(frameCount*0.03+s.phase));
+    ctx.fillStyle = `rgba(255,255,255,${bright})`;
+    ctx.fillRect(s.x,s.y,s.s,s.s);
+  });
+}
+
+// ─── SCREEN DRAW ──────────────────────────────────────────────────────────────
+function drawHUD() {
+  // Score
+  glow('#0ff',6);
+  ctx.font = 'bold 18px Courier New';
+  ctx.textAlign = 'left';
+  ctx.fillStyle = '#0ff';
+  ctx.fillText(`PUNTEGGIO: ${score}`, 10, 22);
+
+  // Level
+  ctx.textAlign = 'center';
+  ctx.fillStyle = LEVELS[level].color;
+  ctx.fillText(`LIVELLO ${level} — ${LEVELS[level].label}`, canvas.width/2, 22);
+
+  // Lives
+  ctx.textAlign = 'right';
+  ctx.fillStyle = '#f44';
+  ctx.fillText('♥'.repeat(lives), canvas.width-10, 22);
+  noGlow();
+
+  // Problem
+  if (currentProb) {
+    const boxW = 700, boxH = 50;
+    const bx = (canvas.width-boxW)/2, by = 28;
+    ctx.fillStyle = 'rgba(0,0,30,0.85)';
+    ctx.strokeStyle = LEVELS[level].color;
+    ctx.lineWidth = 2;
+    ctx.fillRect(bx,by,boxW,boxH);
+    ctx.strokeRect(bx,by,boxW,boxH);
+    glow(LEVELS[level].color,8);
+    ctx.font = 'bold 20px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#ff0';
+    ctx.fillText(`? ${currentProb.q}`, canvas.width/2, by+22);
+    ctx.font = '13px Courier New';
+    ctx.fillStyle = '#aff';
+    ctx.fillText('Abbatti le risposte SBAGLIATE • Non sparare a quella GIUSTA!', canvas.width/2, by+42);
+    noGlow();
+  }
+
+  if (regenPending) {
+    ctx.font = 'bold 22px Courier New';
+    ctx.textAlign = 'center';
+    ctx.fillStyle = '#f44';
+    glow('#f44',12);
+    ctx.fillText('✗ Hai colpito la risposta giusta! Nuova ondata...', canvas.width/2, canvas.height/2);
+    noGlow();
+  }
+}
+
+function drawGround() {
+  glow('#0ff',6);
+  ctx.fillStyle = '#0ff';
+  ctx.fillRect(0, canvas.height-52, canvas.width, 2);
+  noGlow();
+}
+
+function drawMenu() {
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  drawStars();
+
+  // Title
+  ctx.textAlign = 'center';
+  glow('#0ff',25);
+  ctx.font = 'bold 70px Courier New';
+  ctx.fillStyle = '#0ff';
+  ctx.fillText('MATH', canvas.width/2, 160);
+  glow('#f0f',25);
+  ctx.fillStyle = '#f0f';
+  ctx.fillText('INVADERS', canvas.width/2, 240);
+  noGlow();
+
+  ctx.font = '18px Courier New';
+  ctx.fillStyle = '#ff0';
+  ctx.fillText('La matematica è la tua arma!', canvas.width/2, 290);
+
+  // Controls
+  const infoY = 340;
+  ctx.font = '16px Courier New';
+  ctx.fillStyle = '#0f0';
+  const lines = [
+    '← → Muovi la navicella    SPAZIO Spara',
+    'Risolvi il problema — abbatti solo le risposte SBAGLIATE',
+    'Se spari alla risposta giusta perdi una vita!',
+    'Se una risposta sbagliata tocca terra perdi una vita!',
+    '',
+    'Liv.1  Equazioni 1° grado      Liv.2  Equazioni 2° grado',
+    'Liv.3  Disequazioni             Liv.4  Sistemi lineari',
+  ];
+  lines.forEach((l,i)=>{ ctx.fillText(l, canvas.width/2, infoY+i*24); });
+
+  if (Math.floor(frameCount/25)%2===0) {
+    glow('#fff',8);
+    ctx.font = 'bold 24px Courier New';
+    ctx.fillStyle = '#fff';
+    ctx.fillText('▶  PREMI SPAZIO PER INIZIARE  ◀', canvas.width/2, 555);
+    noGlow();
+  }
+
+  if (highScore>0) {
+    ctx.font = '17px Courier New';
+    ctx.fillStyle = '#f80';
+    ctx.fillText(`RECORD: ${highScore}`, canvas.width/2, 595);
+  }
+}
+
+function drawOverlay(title, titleCol, sub, sub2) {
+  ctx.fillStyle = 'rgba(0,0,10,0.82)';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.textAlign = 'center';
+  glow(titleCol,30);
+  ctx.font = 'bold 64px Courier New';
+  ctx.fillStyle = titleCol;
+  ctx.fillText(title, canvas.width/2, 230);
+  noGlow();
+  ctx.font = '26px Courier New';
+  ctx.fillStyle = '#ff0';
+  ctx.fillText(sub, canvas.width/2, 310);
+  if (sub2) { ctx.font='20px Courier New'; ctx.fillStyle='#aff'; ctx.fillText(sub2,canvas.width/2,360); }
+  if (Math.floor(frameCount/25)%2===0) {
+    ctx.font='22px Courier New'; ctx.fillStyle='#fff';
+    ctx.fillText('SPAZIO per continuare', canvas.width/2, 460);
+  }
+}
+
+function drawLevelComplete() {
+  ctx.fillStyle = 'rgba(0,0,10,0.8)';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.textAlign='center';
+  glow('#0f0',25);
+  ctx.font='bold 58px Courier New';
+  ctx.fillStyle='#0f0';
+  ctx.fillText(`LIVELLO ${level}`, canvas.width/2, 215);
+  ctx.fillText('SUPERATO!', canvas.width/2, 285);
+  noGlow();
+  ctx.font='24px Courier New';
+  ctx.fillStyle='#ff0';
+  ctx.fillText(`Punteggio: ${score}`, canvas.width/2, 355);
+  const nextMsg = level<4 ? `Prossimo: Livello ${level+1} — ${LEVELS[level+1].label}` : 'Ultimo livello completato!';
+  ctx.font='18px Courier New'; ctx.fillStyle='#0cf';
+  ctx.fillText(nextMsg, canvas.width/2, 400);
+  if (Math.floor(frameCount/25)%2===0) {
+    ctx.font='22px Courier New'; ctx.fillStyle='#fff';
+    ctx.fillText(level<4 ? '▶  SPAZIO per il prossimo livello' : '▶  SPAZIO per tornare al menu', canvas.width/2, 480);
+  }
+}
+
+// ─── MAIN DRAW ────────────────────────────────────────────────────────────────
+function draw() {
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0,0,canvas.width,canvas.height);
+
+  if (state==='menu') { drawMenu(); return; }
+
+  drawStars();
+  drawGround();
+
+  // Aliens
+  for (const a of aliens) {
+    if (a.alive) drawAlien(a);
+  }
+
+  // Ship (only if not regen)
+  drawShip();
+
+  // Bullets
+  for (const b of bullets) drawBullet(b);
+
+  // Particles
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, p.life);
+    glow(p.col, 6);
+    ctx.fillStyle = p.col;
+    ctx.fillRect(p.x-p.r/2, p.y-p.r/2, p.r, p.r);
+  }
+  ctx.globalAlpha = 1;
+  noGlow();
+
+  drawHUD();
+
+  if (state==='levelComplete') drawLevelComplete();
+  if (state==='gameOver')      drawOverlay('GAME OVER','#f44',`Punteggio finale: ${score}`, score>=highScore && score>0 ? '★ NUOVO RECORD! ★' : `Record: ${highScore}`);
+  if (state==='victory')       drawOverlay('HAI VINTO!','#ff0',`Punteggio finale: ${score}`, '★ Tutti i livelli completati! ★');
+}
+
+// ─── LOOP ─────────────────────────────────────────────────────────────────────
+function loop() {
+  update();
+  draw();
+  requestAnimationFrame(loop);
+}
+loop();
+</script>
+</body>
+</html>
